@@ -67,3 +67,28 @@ std::vector<uint8_t> limited_code_lengths(const uint32_t* freq, int n, int max_l
     }
     return len;
 }
+
+namespace {
+
+/// Canonical code assignment (RFC 1951 3.2.2), stored bit-reversed because Huffman codes are
+/// packed starting from their most significant bit into an LSB-first stream.
+void make_codes(const uint8_t* lens, int n, uint16_t* codes) {
+    uint16_t bl_count[16] = {0}, next[16] = {0};
+    for (int i = 0; i < n; i++) bl_count[lens[i]]++;
+    bl_count[0] = 0;
+    uint32_t code = 0;
+    for (int b = 1; b <= 15; b++) {
+        code = (code + bl_count[b - 1]) << 1;
+        next[b] = uint16_t(code);
+    }
+    for (int i = 0; i < n; i++) {
+        int l = lens[i];
+        if (!l) {
+            codes[i] = 0;
+            continue;
+        }
+        uint32_t c = next[l]++, rev = 0;
+        for (int b = 0; b < l; b++) rev |= ((c >> b) & 1u) << (l - 1 - b);
+        codes[i] = uint16_t(rev);
+    }
+}
