@@ -92,3 +92,48 @@ void make_codes(const uint8_t* lens, int n, uint16_t* codes) {
         codes[i] = uint16_t(rev);
     }
 }
+
+struct Tables {
+    uint8_t lcode[259];    // match length 3..258 -> length-symbol index 0..28
+    uint8_t dcode[32769];  // distance 1..32768   -> distance code 0..29
+    Tables() {
+        for (int s = 0; s < 29; s++)
+            for (int i = 0; i < (1 << LEXT[s]); i++) {
+                int l = LBASE[s] + i;
+                if (l <= 258) lcode[l] = uint8_t(s);
+            }
+        lcode[258] = 28;  // 258 must use symbol 285, not 284 + 31
+        for (int c = 0; c < 30; c++)
+            for (int i = 0; i < (1 << DEXT[c]); i++) {
+                int d = DBASE[c] + i;
+                if (d <= 32768) dcode[d] = uint8_t(c);
+            }
+    }
+};
+const Tables& tables() {
+    static const Tables t;
+    return t;
+}
+
+struct BitWriter {
+    std::vector<uint8_t>& out;
+    uint64_t acc = 0;
+    int n = 0;
+    explicit BitWriter(std::vector<uint8_t>& o) : out(o) {}
+    void put(uint32_t v, int bits) {
+        acc |= uint64_t(v) << n;
+        n += bits;
+        while (n >= 8) {
+            out.push_back(uint8_t(acc & 0xFF));
+            acc >>= 8;
+            n -= 8;
+        }
+    }
+    void align() {
+        if (n > 0) {
+            out.push_back(uint8_t(acc & 0xFF));
+            acc = 0;
+            n = 0;
+        }
+    }
+};
