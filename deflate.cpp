@@ -1,0 +1,69 @@
+#include "deflate.hpp"
+
+#include <algorithm>
+#include <cstring>
+
+#include "tables.hpp"
+
+static_assert(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__, "the match finder assumes little-endian loads");
+
+namespace sq {
+
+// ───────────────────────── Huffman code construction ─────────────────────────
+
+std::vector<uint8_t> limited_code_lengths(const uint32_t* freq, int n, int max_len) {
+    std::vector<uint8_t> len(size_t(n), 0);
+    std::vector<int> syms;
+    for (int i = 0; i < n; i++)
+        if (freq[i]) syms.push_back(i);
+    if (syms.empty()) return len;
+    if (syms.size() == 1) {
+        len[size_t(syms[0])] = 1;
+        return len;
+    }
+    std::sort(syms.begin(), syms.end(), [&](int a, int b) { return freq[a] != freq[b] ? freq[a] < freq[b] : a < b; });
+
+    struct Node {
+        uint64_t w;
+        int sym, a, b;  // sym >= 0 for a leaf; a, b are child indices of a package
+    };
+    std::vector<Node> pool;
+    std::vector<int> leaves;
+    for (int s : syms) {
+        pool.push_back({freq[s], s, -1, -1});
+        leaves.push_back(int(pool.size()) - 1);
+    }
+    std::vector<int> cur = leaves;
+    for (int level = 1; level < max_len; level++) {
+        std::vector<int> pk;
+        for (size_t i = 0; i + 1 < cur.size(); i += 2) {
+            Node pkg{pool[size_t(cur[i])].w + pool[size_t(cur[i + 1])].w, -1, cur[i], cur[i + 1]};
+            pool.push_back(pkg);
+            pk.push_back(int(pool.size()) - 1);
+        }
+        std::vector<int> merged;
+        merged.reserve(leaves.size() + pk.size());
+        size_t i = 0, j = 0;
+        while (i < leaves.size() || j < pk.size()) {
+            if (j >= pk.size() || (i < leaves.size() && pool[size_t(leaves[i])].w <= pool[size_t(pk[j])].w))
+                merged.push_back(leaves[i++]);
+            else
+                merged.push_back(pk[j++]);
+        }
+        cur = std::move(merged);
+    }
+    size_t take = 2 * syms.size() - 2;
+    std::vector<int> stack(cur.begin(), cur.begin() + long(take));
+    while (!stack.empty()) {
+        int id = stack.back();
+        stack.pop_back();
+        const Node& nd = pool[size_t(id)];
+        if (nd.sym >= 0) {
+            len[size_t(nd.sym)]++;
+        } else {
+            stack.push_back(nd.a);
+            stack.push_back(nd.b);
+        }
+    }
+    return len;
+}
