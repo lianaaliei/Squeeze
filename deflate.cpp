@@ -137,3 +137,39 @@ struct BitWriter {
         }
     }
 };
+
+struct Tok {
+    uint16_t v;     // literal byte, or match length
+    uint16_t dist;  // 0 = literal
+};
+
+/// Deflate requires every Huffman code to be usable; make sure at least two symbols exist so the
+/// code is complete (zlib does the same).
+void force_two(uint32_t* freq, int n) {
+    int used = 0;
+    for (int i = 0; i < n; i++) used += freq[i] != 0;
+    for (int i = 0; used < 2 && i < n; i++)
+        if (!freq[i]) {
+            freq[i] = 1;
+            used++;
+        }
+}
+
+int fixed_lit_len(int s) { return s < 144 ? 8 : s < 256 ? 9 : s < 280 ? 7 : 8; }
+
+void write_block(BitWriter& bw, const Tok* toks, size_t ntok, const uint8_t* raw, size_t rawlen, bool final,
+                 DeflateStats* st) {
+    const Tables& T = tables();
+    uint32_t lf[286] = {0}, df[30] = {0};
+    uint64_t extra = 0;
+    for (size_t i = 0; i < ntok; i++) {
+        if (!toks[i].dist) {
+            lf[toks[i].v]++;
+        } else {
+            int ls = T.lcode[toks[i].v], dc = T.dcode[toks[i].dist];
+            lf[257 + ls]++;
+            df[dc]++;
+            extra += LEXT[ls] + DEXT[dc];
+        }
+    }
+    lf[256] = 1;
