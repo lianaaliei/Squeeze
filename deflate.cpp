@@ -173,3 +173,63 @@ void write_block(BitWriter& bw, const Tok* toks, size_t ntok, const uint8_t* raw
         }
     }
     lf[256] = 1;
+
+    // dynamic tables
+    uint32_t lf2[286], df2[30];
+    std::memcpy(lf2, lf, sizeof lf);
+    std::memcpy(df2, df, sizeof df);
+    force_two(lf2, 286);
+    force_two(df2, 30);
+    std::vector<uint8_t> litlen = limited_code_lengths(lf2, 286, 15);
+    std::vector<uint8_t> dstlen = limited_code_lengths(df2, 30, 15);
+    int nlit = 286, ndist = 30;
+    while (nlit > 257 && !litlen[size_t(nlit - 1)]) nlit--;
+    while (ndist > 1 && !dstlen[size_t(ndist - 1)]) ndist--;
+
+    // run-length encode the combined code-length sequence (runs may cross the lit/dist boundary)
+    std::vector<uint8_t> all(litlen.begin(), litlen.begin() + nlit);
+    all.insert(all.end(), dstlen.begin(), dstlen.begin() + ndist);
+    struct Rle {
+        uint8_t sym, extra;
+    };
+    std::vector<Rle> rle;
+    for (size_t i = 0; i < all.size();) {
+        uint8_t v = all[i];
+        size_t run = 1;
+        while (i + run < all.size() && all[i + run] == v) run++;
+        if (v == 0) {
+            if (run >= 11) {
+                size_t r = std::min<size_t>(run, 138);
+                rle.push_back({18, uint8_t(r - 11)});
+                i += r;
+            } else if (run >= 3) {
+                rle.push_back({17, uint8_t(run - 3)});
+                i += run;
+            } else {
+                rle.push_back({0, 0});
+                i++;
+            }
+        } else {
+            rle.push_back({v, 0});
+            i++;
+            size_t rem = run - 1;
+            while (rem >= 3) {
+                size_t r = std::min<size_t>(rem, 6);
+                rle.push_back({16, uint8_t(r - 3)});
+                i += r;
+                rem -= r;
+            }
+        }
+    }
+    uint32_t clf[19] = {0};
+    uint64_t rle_extra = 0;
+    for (const Rle& r : rle) {
+        clf[r.sym]++;
+        rle_extra += r.sym == 16 ? 2 : r.sym == 17 ? 3 : r.sym == 18 ? 7 : 0;
+    }
+    uint32_t clf2[19];
+    std::memcpy(clf2, clf, sizeof clf);
+    force_two(clf2, 19);
+    std::vector<uint8_t> cllen = limited_code_lengths(clf2, 19, 7);
+    int hclen = 19;
+    while (hclen > 4 && !cllen[CL_ORDER[hclen - 1]]) hclen--;
