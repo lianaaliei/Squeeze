@@ -233,3 +233,36 @@ void write_block(BitWriter& bw, const Tok* toks, size_t ntok, const uint8_t* raw
     std::vector<uint8_t> cllen = limited_code_lengths(clf2, 19, 7);
     int hclen = 19;
     while (hclen > 4 && !cllen[CL_ORDER[hclen - 1]]) hclen--;
+
+    // exact cost of each block type, in bits
+    uint64_t dyn = 3 + 14 + 3 * uint64_t(hclen) + rle_extra + extra;
+    for (int i = 0; i < 19; i++) dyn += uint64_t(clf[i]) * cllen[size_t(i)];
+    uint64_t fix = 3 + extra;
+    for (int i = 0; i < 286; i++) {
+        dyn += uint64_t(lf[i]) * litlen[size_t(i)];
+        fix += uint64_t(lf[i]) * uint64_t(fixed_lit_len(i));
+    }
+    for (int i = 0; i < 30; i++) {
+        dyn += uint64_t(df[i]) * dstlen[size_t(i)];
+        fix += uint64_t(df[i]) * 5;
+    }
+    uint64_t chunks = std::max<uint64_t>(1, (rawlen + 65534) / 65535);
+    uint64_t sto = chunks * (3 + 7 + 32) + 8 * uint64_t(rawlen);
+
+    if (st) st->blocks++;
+    if (sto < std::min(dyn, fix)) {
+        if (st) st->stored++;
+        size_t off = 0;
+        do {
+            size_t len = std::min<size_t>(rawlen - off, 65535);
+            bool lastchunk = off + len == rawlen;
+            bw.put(final && lastchunk ? 1 : 0, 1);
+            bw.put(0, 2);
+            bw.align();
+            bw.put(uint32_t(len), 16);
+            bw.put(uint32_t(~len) & 0xFFFFu, 16);
+            bw.out.insert(bw.out.end(), raw + off, raw + off + len);
+            off += len;
+        } while (off < rawlen);
+        return;
+    }
