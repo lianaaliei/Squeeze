@@ -396,3 +396,42 @@ class Matcher {
         }
         return found;
     }
+
+   private:
+    uint32_t hash(size_t p) const {
+        uint32_t v = uint32_t(in_[p]) | (uint32_t(in_[p + 1]) << 8) | (uint32_t(in_[p + 2]) << 16);
+        return (v * 0x9E3779B1u) >> (32 - HASH_BITS);
+    }
+    const uint8_t* in_;
+    size_t n_;
+    const LevelCfg& cfg_;
+    std::vector<uint32_t> head_, prev_;
+    size_t next_ = 0;
+};
+
+constexpr size_t BLOCK_TOKENS = size_t(1) << 15;
+
+}  // namespace
+
+std::vector<uint8_t> deflate_raw(const uint8_t* in, size_t n, int level, DeflateStats* stats) {
+    if (level < 0 || level > 9) level = 6;
+    std::vector<uint8_t> out;
+    out.reserve(n / 2 + 64);
+    BitWriter bw(out);
+
+    if (level == 0) {
+        size_t off = 0;
+        do {
+            size_t len = std::min<size_t>(n - off, 65535);
+            bool last = off + len == n;
+            bw.put(last ? 1 : 0, 1);
+            bw.put(0, 2);
+            bw.align();
+            bw.put(uint32_t(len), 16);
+            bw.put(uint32_t(~len) & 0xFFFFu, 16);
+            out.insert(out.end(), in + off, in + off + len);
+            off += len;
+            if (stats) stats->stored++, stats->blocks++;
+        } while (off < n);
+        return out;
+    }
