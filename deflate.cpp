@@ -463,3 +463,45 @@ std::vector<uint8_t> deflate_raw(const uint8_t* in, size_t n, int level, Deflate
     };
 
     size_t p = 0;
+    bool pending = false;
+    uint32_t pend_len = 0, pend_dist = 0;
+    while (p < n) {
+        m.insert_upto(p);
+        uint32_t len = 0, dist = 0;
+        if (!pending || pend_len < cfg.lazy) {
+            len = m.find(p, pending ? pend_len : 2, dist);
+            if (len == 3 && dist > 4096) len = 0;  // a far 3-byte match costs more than three literals
+        }
+        if (pending) {
+            if (len > pend_len) {
+                push_lit(in[p - 1]);
+                pend_len = len;
+                pend_dist = dist;
+                p++;
+            } else {
+                push_match(pend_len, pend_dist);
+                p = p - 1 + pend_len;
+                pending = false;
+            }
+        } else if (len >= 3) {
+            if (cfg.lazy_matching && len < cfg.lazy) {
+                pending = true;
+                pend_len = len;
+                pend_dist = dist;
+                p++;
+            } else {
+                push_match(len, dist);
+                p += len;
+            }
+        } else {
+            push_lit(in[p]);
+            p++;
+        }
+    }
+    if (pending) push_match(pend_len, pend_dist);
+    if (!toks.empty() || !flushed_any) flush(true);
+    bw.align();
+    return out;
+}
+
+}  // namespace sq
