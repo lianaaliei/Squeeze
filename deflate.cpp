@@ -435,3 +435,31 @@ std::vector<uint8_t> deflate_raw(const uint8_t* in, size_t n, int level, Deflate
         } while (off < n);
         return out;
     }
+
+    const LevelCfg& cfg = CFG[level];
+    Matcher m(in, n, cfg);
+    std::vector<Tok> toks;
+    toks.reserve(BLOCK_TOKENS);
+    size_t blk_start = 0, emitted = 0;
+    bool flushed_any = false;
+
+    auto flush = [&](bool final) {
+        write_block(bw, toks.data(), toks.size(), in + blk_start, emitted - blk_start, final, stats);
+        blk_start = emitted;
+        toks.clear();
+        flushed_any = true;
+    };
+    auto push_lit = [&](uint8_t b) {
+        toks.push_back({b, 0});
+        emitted++;
+        if (stats) stats->literals++;
+        if (toks.size() == BLOCK_TOKENS) flush(emitted == n);
+    };
+    auto push_match = [&](uint32_t len, uint32_t dist) {
+        toks.push_back({uint16_t(len), uint16_t(dist)});  // dist <= 32768 fits in 16 bits
+        emitted += len;
+        if (stats) stats->matches++;
+        if (toks.size() == BLOCK_TOKENS) flush(emitted == n);
+    };
+
+    size_t p = 0;
