@@ -345,3 +345,54 @@ inline uint32_t match_len(const uint8_t* a, const uint8_t* b, uint32_t max) {
     while (i < max && a[i] == b[i]) i++;
     return i;
 }
+
+class Matcher {
+   public:
+    Matcher(const uint8_t* in, size_t n, const LevelCfg& cfg)
+        : in_(in), n_(n), cfg_(cfg), head_(size_t(1) << HASH_BITS, 0), prev_(WINDOW, 0) {}
+
+    /// Index every position < q (positions without three bytes ahead cannot be hashed).
+    void insert_upto(size_t q) {
+        size_t lim = n_ >= 2 ? std::min(q, n_ - 2) : 0;
+        for (; next_ < lim; next_++) {
+            uint32_t h = hash(next_);
+            prev_[next_ & MASK] = head_[h];
+            head_[h] = uint32_t(next_ + 1);
+        }
+        if (next_ < q) next_ = q;
+    }
+
+    /// Longest match at `p` that is strictly longer than max(prev_len, 2); 0 if none.
+    uint32_t find(size_t p, uint32_t prev_len, uint32_t& best_dist) const {
+        size_t avail = n_ - p;
+        if (avail < 3) return 0;
+        uint32_t maxlen = uint32_t(std::min<size_t>(258, avail));
+        uint32_t best = std::max<uint32_t>(prev_len, 2);
+        uint32_t chain = cfg_.chain;
+        if (prev_len >= cfg_.good) chain >>= 2;
+        if (chain == 0) chain = 1;
+        uint32_t nice = std::min<uint32_t>(cfg_.nice, maxlen);
+        const uint8_t* cur = in_ + p;
+        uint32_t found = 0;
+        uint32_t c1 = head_[hash(p)];
+        while (c1 && chain--) {
+            size_t cand = c1 - 1;
+            size_t dist = p - cand;
+            if (dist > WINDOW) break;
+            if (best >= maxlen) break;
+            const uint8_t* m = in_ + cand;
+            if (m[best] == cur[best]) {
+                uint32_t len = match_len(m, cur, maxlen);
+                if (len > best) {
+                    best = len;
+                    best_dist = uint32_t(dist);
+                    found = len;
+                    if (len >= nice) break;
+                }
+            }
+            uint32_t nxt = prev_[cand & MASK];
+            if (nxt == 0 || size_t(nxt - 1) >= cand) break;  // chains must strictly move backwards
+            c1 = nxt;
+        }
+        return found;
+    }
