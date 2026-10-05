@@ -266,3 +266,52 @@ void write_block(BitWriter& bw, const Tok* toks, size_t ntok, const uint8_t* raw
         } while (off < rawlen);
         return;
     }
+
+    uint8_t fl[288], fd[30];
+    uint16_t lcodes[288], dcodes[30];
+    const uint8_t *LL, *DL;
+    if (fix <= dyn) {
+        if (st) st->fixed++;
+        for (int i = 0; i < 288; i++) fl[i] = uint8_t(fixed_lit_len(i));
+        for (int i = 0; i < 30; i++) fd[i] = 5;
+        LL = fl;
+        DL = fd;
+        make_codes(fl, 288, lcodes);
+        make_codes(fd, 30, dcodes);
+        bw.put(final ? 1 : 0, 1);
+        bw.put(1, 2);
+    } else {
+        if (st) st->dynamic++;
+        LL = litlen.data();
+        DL = dstlen.data();
+        make_codes(litlen.data(), 286, lcodes);
+        make_codes(dstlen.data(), 30, dcodes);
+        uint16_t clcodes[19];
+        make_codes(cllen.data(), 19, clcodes);
+        bw.put(final ? 1 : 0, 1);
+        bw.put(2, 2);
+        bw.put(uint32_t(nlit - 257), 5);
+        bw.put(uint32_t(ndist - 1), 5);
+        bw.put(uint32_t(hclen - 4), 4);
+        for (int i = 0; i < hclen; i++) bw.put(cllen[CL_ORDER[i]], 3);
+        for (const Rle& r : rle) {
+            bw.put(clcodes[r.sym], cllen[r.sym]);
+            if (r.sym == 16) bw.put(r.extra, 2);
+            else if (r.sym == 17) bw.put(r.extra, 3);
+            else if (r.sym == 18) bw.put(r.extra, 7);
+        }
+    }
+    for (size_t i = 0; i < ntok; i++) {
+        const Tok& t = toks[i];
+        if (!t.dist) {
+            bw.put(lcodes[t.v], LL[t.v]);
+        } else {
+            int ls = T.lcode[t.v], dc = T.dcode[t.dist];
+            bw.put(lcodes[257 + ls], LL[257 + ls]);
+            if (LEXT[ls]) bw.put(uint32_t(t.v - LBASE[ls]), LEXT[ls]);
+            bw.put(dcodes[dc], DL[dc]);
+            if (DEXT[dc]) bw.put(uint32_t(t.dist - DBASE[dc]), DEXT[dc]);
+        }
+    }
+    bw.put(lcodes[256], LL[256]);
+}
