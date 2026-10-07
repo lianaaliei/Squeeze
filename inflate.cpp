@@ -46,3 +46,41 @@ struct BitReader {
     uint64_t buf = 0;
     int cnt = 0;
     bool overrun = false;
+
+    BitReader(const uint8_t* in, size_t n) : start(in), p(in), end(in + n) {}
+
+    void refill() {
+        while (cnt <= 56 && p < end) {
+            buf |= uint64_t(*p++) << cnt;
+            cnt += 8;
+        }
+    }
+    uint32_t peek(int n) {
+        refill();
+        return uint32_t(buf & ((uint64_t(1) << n) - 1));
+    }
+    void drop(int n) {
+        if (n > cnt) {
+            overrun = true;
+            buf = 0;
+            cnt = 0;
+        } else {
+            buf >>= n;
+            cnt -= n;
+        }
+    }
+    uint32_t bits(int n) {
+        if (n == 0) return 0;
+        uint32_t v = peek(n);
+        drop(n);
+        return v;
+    }
+    size_t consumed() const { return size_t((size_t(p - start) * 8 - size_t(cnt) + 7) / 8); }
+};
+
+/// Canonical Huffman decoder: a 10-bit lookup table for short codes, the classic
+/// count/symbol walk (as in zlib's puff.c) for the rest.
+struct Huff {
+    uint16_t count[MAXBITS + 1];
+    uint16_t symbol[288];
+    uint16_t fast[1 << FASTBITS];
