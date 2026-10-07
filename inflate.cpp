@@ -144,3 +144,30 @@ struct Huff {
         return -1;
     }
 };
+
+Status stored_block(BitReader& br, std::vector<uint8_t>& out, size_t max_out) {
+    br.drop(br.cnt & 7);  // skip to the next byte boundary
+    uint32_t len = br.bits(16), nlen = br.bits(16);
+    if (br.overrun) return Status::Truncated;
+    if (len != (~nlen & 0xFFFFu)) return Status::BadStoredLength;
+    if (out.size() + len > max_out) return Status::OutputLimit;
+    size_t old = out.size();
+    out.resize(old + len);
+    uint8_t* dst = out.data() + old;
+    size_t remaining = len;
+    while (remaining && br.cnt >= 8) {  // bytes already pulled into the bit buffer
+        *dst++ = uint8_t(br.buf & 0xFF);
+        br.buf >>= 8;
+        br.cnt -= 8;
+        remaining--;
+    }
+    if (remaining) {
+        if (size_t(br.end - br.p) < remaining) {
+            out.resize(old);
+            return Status::Truncated;
+        }
+        std::memcpy(dst, br.p, remaining);
+        br.p += remaining;
+    }
+    return Status::Ok;
+}
