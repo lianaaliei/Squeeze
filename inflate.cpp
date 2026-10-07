@@ -171,3 +171,47 @@ Status stored_block(BitReader& br, std::vector<uint8_t>& out, size_t max_out) {
     }
     return Status::Ok;
 }
+
+Status codes_block(BitReader& br, const Huff& lit, const Huff& dist, std::vector<uint8_t>& out, size_t max_out) {
+    for (;;) {
+        int sym = lit.decode(br);
+        if (br.overrun) return Status::Truncated;
+        if (sym < 0) return Status::BadLitLenCode;
+        if (sym < 256) {
+            if (out.size() >= max_out) return Status::OutputLimit;
+            out.push_back(uint8_t(sym));
+            continue;
+        }
+        if (sym == 256) return Status::Ok;
+        sym -= 257;
+        if (sym >= 29) return Status::BadLitLenCode;
+        uint32_t len = LBASE[sym] + br.bits(LEXT[sym]);
+        int dsym = dist.decode(br);
+        if (br.overrun) return Status::Truncated;
+        if (dsym < 0 || dsym >= 30) return Status::BadDistCode;
+        uint32_t d = DBASE[dsym] + br.bits(DEXT[dsym]);
+        if (br.overrun) return Status::Truncated;
+        if (d > out.size()) return Status::DistanceTooFar;
+        if (out.size() + len > max_out) return Status::OutputLimit;
+        size_t old = out.size();
+        out.resize(old + len);
+        uint8_t* dst = out.data() + old;
+        const uint8_t* src = dst - d;
+        if (d >= len) std::memcpy(dst, src, len);
+        else for (uint32_t i = 0; i < len; i++) dst[i] = src[i];  // overlapping run: must copy forwards
+    }
+}
+
+const Huff& fixed_lit() {
+    static const Huff h = [] {
+        uint8_t l[288];
+        for (int i = 0; i < 144; i++) l[i] = 8;
+        for (int i = 144; i < 256; i++) l[i] = 9;
+        for (int i = 256; i < 280; i++) l[i] = 7;
+        for (int i = 280; i < 288; i++) l[i] = 8;
+        Huff x;
+        x.build(l, 288);
+        return x;
+    }();
+    return h;
+}
