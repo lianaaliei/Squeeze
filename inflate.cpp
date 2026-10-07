@@ -84,3 +84,63 @@ struct Huff {
     uint16_t count[MAXBITS + 1];
     uint16_t symbol[288];
     uint16_t fast[1 << FASTBITS];
+
+    /// Returns 0 for a complete code, >0 if incomplete, <0 if over-subscribed.
+    int build(const uint8_t* lengths, int n) {
+        std::memset(count, 0, sizeof count);
+        std::memset(fast, 0, sizeof fast);
+        for (int i = 0; i < n; i++) count[lengths[i]]++;
+        if (count[0] == n) return 0;  // no codes at all: legal, but any decode attempt fails
+        int left = 1;
+        for (int len = 1; len <= MAXBITS; len++) {
+            left <<= 1;
+            left -= count[len];
+            if (left < 0) return left;
+        }
+        uint16_t offs[MAXBITS + 2];
+        offs[1] = 0;
+        for (int len = 1; len <= MAXBITS; len++) offs[len + 1] = uint16_t(offs[len] + count[len]);
+        uint16_t first_index[MAXBITS + 2];
+        std::memcpy(first_index, offs, sizeof offs);
+        for (int sym = 0; sym < n; sym++)
+            if (lengths[sym]) symbol[offs[lengths[sym]]++] = uint16_t(sym);
+
+        uint32_t code = 0;
+        for (int len = 1; len <= MAXBITS; len++) {
+            if (len <= FASTBITS) {
+                for (int k = 0; k < count[len]; k++) {
+                    uint32_t c = code + uint32_t(k), rev = 0;
+                    for (int b = 0; b < len; b++) rev |= ((c >> b) & 1u) << (len - 1 - b);
+                    uint16_t entry = uint16_t((symbol[first_index[len] + k] << 4) | len);
+                    for (uint32_t j = rev; j < (1u << FASTBITS); j += 1u << len) fast[j] = entry;
+                }
+            }
+            code = (code + count[len]) << 1;
+        }
+        return left;
+    }
+
+    /// Returns the symbol, or -1 for a bit pattern that is not a code.
+    int decode(BitReader& br) const {
+        uint32_t window = br.peek(MAXBITS);
+        uint16_t e = fast[window & ((1u << FASTBITS) - 1)];
+        if (e) {
+            br.drop(e & 15);
+            return e >> 4;
+        }
+        int code = 0, first = 0, index = 0;
+        for (int len = 1; len <= MAXBITS; len++) {
+            code |= int((window >> (len - 1)) & 1u);
+            int c = count[len];
+            if (code - c < first) {
+                br.drop(len);
+                return symbol[index + (code - first)];
+            }
+            index += c;
+            first += c;
+            first <<= 1;
+            code <<= 1;
+        }
+        return -1;
+    }
+};
