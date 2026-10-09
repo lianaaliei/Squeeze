@@ -145,3 +145,44 @@ void do_list(const std::string& label, const Bytes& in) {
     std::string name = ends_with(label, ".gz") ? label.substr(0, label.size() - 3) : label;
     std::printf("%19zu %19u %5.1f%% %s\n", in.size(), isize, percent(isize, payload), name.c_str());
 }
+
+void process(const std::string& path) {
+    bool is_stdin = path.empty();
+    Bytes in;
+    mode_t mode = 0644;
+    uint32_t mtime = 0;
+    if (is_stdin) {
+        if (!read_stream(stdin, in)) return fail("stdin", "read error");
+    } else {
+        struct stat sb;
+        if (::stat(path.c_str(), &sb) != 0) return fail(path, "No such file or directory");
+        if (S_ISDIR(sb.st_mode)) return warn(path, "is a directory -- ignored");
+        if (!S_ISREG(sb.st_mode)) return warn(path, "not a regular file -- ignored");
+        if (!read_file(path, in)) return fail(path, "cannot read file");
+        mode = sb.st_mode;
+        mtime = uint32_t(sb.st_mtime);
+    }
+    std::string label = is_stdin ? "stdin" : path;
+    if (O.list) return do_list(label, in);
+    if (O.decompress || O.test) {
+        std::string out_path;
+        if (!is_stdin && !O.to_stdout && !O.test) {
+            if (ends_with(path, ".gz")) out_path = path.substr(0, path.size() - 3);
+            else if (ends_with(path, ".tgz")) out_path = path.substr(0, path.size() - 4) + ".tar";
+            else return warn(path, "unknown suffix -- ignored");
+        }
+        return do_decompress(label, in, mode, out_path, is_stdin);
+    }
+    if (!is_stdin && !O.to_stdout && (ends_with(path, ".gz") || ends_with(path, ".tgz"))) return warn(path, "already has a .gz suffix -- unchanged");
+    do_compress(label, in, is_stdin ? "" : base_name(path), mtime, mode, path + ".gz", is_stdin);
+}
+
+void usage(FILE* to) {
+    std::fprintf(to,
+                 "usage: squeeze [-cdfhklnqtv123456789] [FILE...]\n"
+                 "  -d decompress   -c write to stdout   -k keep input files   -f overwrite\n"
+                 "  -t test         -l list              -n no name/mtime      -v verbose\n"
+                 "  -q quiet        -1..-9 level (-1 fastest, -9 best, default -6)\n"
+                 "  --stats print deflate block statistics\n"
+                 "With no FILE, read standard input and write standard output.\n");
+}
