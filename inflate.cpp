@@ -263,3 +263,38 @@ Status dynamic_block(BitReader& br, std::vector<uint8_t>& out, size_t max_out) {
         while (rep--) lens[index++] = uint8_t(prev);
     }
     if (lens[256] == 0) return Status::MissingEndOfBlock;
+
+    Huff lit, dist;
+    int err = lit.build(lens, nlen);
+    // An incomplete code is only acceptable when every length is 0 or 1 (a single used code).
+    if (err < 0) return Status::OverSubscribed;
+    if (err > 0 && nlen != lit.count[0] + lit.count[1]) return Status::IncompleteCode;
+    err = dist.build(lens + nlen, ndist);
+    if (err < 0) return Status::OverSubscribed;
+    if (err > 0 && ndist != dist.count[0] + dist.count[1]) return Status::IncompleteCode;
+    return codes_block(br, lit, dist, out, max_out);
+}
+
+}  // namespace
+
+Status inflate_raw(const uint8_t* in, size_t n, std::vector<uint8_t>& out, size_t* consumed, size_t max_out) {
+    BitReader br(in, n);
+    bool last;
+    do {
+        last = br.bits(1) != 0;
+        uint32_t type = br.bits(2);
+        if (br.overrun) return Status::Truncated;
+        Status st;
+        switch (type) {
+            case 0: st = stored_block(br, out, max_out); break;
+            case 1: st = codes_block(br, fixed_lit(), fixed_dist(), out, max_out); break;
+            case 2: st = dynamic_block(br, out, max_out); break;
+            default: return Status::BadBlockType;
+        }
+        if (st != Status::Ok) return st;
+    } while (!last);
+    if (consumed) *consumed = br.consumed();
+    return Status::Ok;
+}
+
+}  // namespace sq
