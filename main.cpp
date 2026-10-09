@@ -186,3 +186,49 @@ void usage(FILE* to) {
                  "  --stats print deflate block statistics\n"
                  "With no FILE, read standard input and write standard output.\n");
 }
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    std::vector<std::string> files;
+    bool no_more_opts = false;
+    for (int i = 1; i < argc; i++) {
+        std::string a = argv[i];
+        if (no_more_opts || a.size() < 2 || a[0] != '-') { files.push_back(a); continue; }
+        if (a == "--") { no_more_opts = true; continue; }
+        if (a == "--help") { usage(stdout); return 0; }
+        if (a == "--stats") { O.stats = true; continue; }
+        if (a == "--fast") { O.level = 1; continue; }
+        if (a == "--best") { O.level = 9; continue; }
+        if (a[1] == '-') { std::fprintf(stderr, "squeeze: unknown option %s\n", a.c_str()); usage(stderr); return 1; }
+        for (size_t k = 1; k < a.size(); k++) {
+            char c = a[k];
+            if (c >= '1' && c <= '9') O.level = c - '0';
+            else if (c == 'd') O.decompress = true;
+            else if (c == 'c') O.to_stdout = true;
+            else if (c == 'k') O.keep = true;
+            else if (c == 'f') O.force = true;
+            else if (c == 't') O.test = true;
+            else if (c == 'l') O.list = true;
+            else if (c == 'n') O.noname = true;
+            else if (c == 'v') O.verbose = true;
+            else if (c == 'q') O.quiet = true;
+            else if (c == 'h') { usage(stdout); return 0; }
+            else { std::fprintf(stderr, "squeeze: invalid option -%c\n", c); usage(stderr); return 1; }
+        }
+    }
+    if (O.list) {
+        std::printf("         compressed        uncompressed  ratio uncompressed_name\n");
+    }
+    if (files.empty()) {
+        if (!O.decompress && !O.test && !O.list && ::isatty(STDOUT_FILENO)) {
+            std::fprintf(stderr, "squeeze: compressed data not written to a terminal. Use -f to force.\n");
+            if (!O.force) return 1;
+        }
+        process("");
+    } else {
+        for (const std::string& f : files) process(f);
+    }
+    std::fflush(stdout);
+    return exit_code;
+}
