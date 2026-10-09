@@ -107,3 +107,41 @@ void do_compress(const std::string& label, const Bytes& in, const std::string& n
     if (O.verbose)
         std::fprintf(stderr, "%s:\t%5.1f%% -- %s %s\n", label.c_str(), percent(in.size(), out.size()), O.keep ? "created" : "replaced with", out_path.c_str());
 }
+
+void do_decompress(const std::string& label, const Bytes& in, mode_t mode, const std::string& out_path, bool is_stdin) {
+    Bytes out;
+    sq::GzipInfo info;
+    sq::Status s = sq::gzip_decompress(in.data(), in.size(), out, &info);
+    if (s != sq::Status::Ok) return fail(label, sq::describe(s));
+    if (info.trailing_garbage) warn(label, "decompression OK, trailing garbage ignored");
+    if (O.test) {
+        if (O.verbose) std::fprintf(stderr, "%s:\t OK\n", label.c_str());
+        return;
+    }
+    if (is_stdin || O.to_stdout) {
+        if (!write_stdout(out)) fail(label, "write error");
+        return;
+    }
+    if (!O.force && ::access(out_path.c_str(), F_OK) == 0) return fail(out_path, "already exists; not overwritten (use -f)");
+    if (!write_file(out_path, out, mode, O.noname ? 0 : time_t(info.mtime))) return fail(out_path, "cannot write output file");
+    if (!O.keep) ::unlink(label.c_str());
+    if (O.verbose) std::fprintf(stderr, "%s:\t%5.1f%% -- %s %s\n", label.c_str(), percent(out.size(), in.size()), O.keep ? "created" : "replaced with", out_path.c_str());
+}
+
+void do_list(const std::string& label, const Bytes& in) {
+    if (in.size() < 18 || in[0] != 0x1F || in[1] != 0x8B) return fail(label, "not in gzip format");
+    // gzip reports the ratio of the DEFLATE payload alone (header and trailer excluded), so find where it starts.
+    size_t p = 10;
+    uint8_t flg = in[3];
+    if ((flg & 4) && in.size() >= p + 2) p += 2 + (size_t(in[p]) | size_t(in[p + 1]) << 8);
+    for (uint8_t bit : {uint8_t(8), uint8_t(16)})
+        if (flg & bit) {
+            while (p < in.size() && in[p]) p++;
+            p++;
+        }
+    if (flg & 2) p += 2;
+    size_t payload = in.size() > p + 8 ? in.size() - p - 8 : 0;
+    uint32_t isize = uint32_t(in[in.size() - 4]) | uint32_t(in[in.size() - 3]) << 8 | uint32_t(in[in.size() - 2]) << 16 | uint32_t(in[in.size() - 1]) << 24;
+    std::string name = ends_with(label, ".gz") ? label.substr(0, label.size() - 3) : label;
+    std::printf("%19zu %19u %5.1f%% %s\n", in.size(), isize, percent(isize, payload), name.c_str());
+}
