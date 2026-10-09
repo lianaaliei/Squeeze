@@ -215,3 +215,51 @@ const Huff& fixed_lit() {
     }();
     return h;
 }
+
+const Huff& fixed_dist() {
+    static const Huff h = [] {
+        uint8_t l[30];
+        for (auto& v : l) v = 5;
+        Huff x;
+        x.build(l, 30);
+        return x;
+    }();
+    return h;
+}
+
+Status dynamic_block(BitReader& br, std::vector<uint8_t>& out, size_t max_out) {
+    int nlen = int(br.bits(5)) + 257, ndist = int(br.bits(5)) + 1, ncode = int(br.bits(4)) + 4;
+    if (br.overrun) return Status::Truncated;
+    if (nlen > 286 || ndist > 30) return Status::TooManySymbols;
+
+    uint8_t cl_lengths[19] = {0};
+    for (int i = 0; i < ncode; i++) cl_lengths[CL_ORDER[i]] = uint8_t(br.bits(3));
+    if (br.overrun) return Status::Truncated;
+    Huff cl;
+    if (cl.build(cl_lengths, 19) != 0) return Status::BadCodeLengths;  // must be a complete code
+
+    uint8_t lens[286 + 30] = {0};
+    int index = 0;
+    while (index < nlen + ndist) {
+        int sym = cl.decode(br);
+        if (br.overrun) return Status::Truncated;
+        if (sym < 0) return Status::BadCodeLengths;
+        if (sym < 16) {
+            lens[index++] = uint8_t(sym);
+            continue;
+        }
+        int prev = 0, rep;
+        if (sym == 16) {
+            if (index == 0) return Status::RepeatWithoutPrevious;
+            prev = lens[index - 1];
+            rep = 3 + int(br.bits(2));
+        } else if (sym == 17) {
+            rep = 3 + int(br.bits(3));
+        } else {
+            rep = 11 + int(br.bits(7));
+        }
+        if (br.overrun) return Status::Truncated;
+        if (index + rep > nlen + ndist) return Status::BadCodeLengths;
+        while (rep--) lens[index++] = uint8_t(prev);
+    }
+    if (lens[256] == 0) return Status::MissingEndOfBlock;
