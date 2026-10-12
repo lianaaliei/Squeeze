@@ -329,3 +329,77 @@ class TestGzipContainer(unittest.TestCase):
             if flg & 2:
                 hdr += struct.pack("<H", zlib.crc32(hdr) & 0xFFFF)
             return hdr + body + trailer
+
+        for flg, kw in [(4, dict(extra=b"EXTRA!")), (8, dict(name=b"n")), (16, dict(comment=b"c")), (2, {}),
+                        (4 | 8 | 16 | 2, dict(extra=b"x" * 300, name=b"name", comment=b"a comment"))]:
+            self.assertEqual(sq_gunzip(build(flg, **kw))[:2], (OK, b"hello"), f"flags {flg:#x}")
+            self.assertEqual(gzip.decompress(build(flg, **kw)), b"hello", "reference agrees the file is valid")
+        bad = bytearray(build(2))
+        bad[10] ^= 1                                   # corrupt the header CRC16
+        self.assertEqual(LIB.sq_strerror(sq_gunzip(bytes(bad))[0]), b"gzip header CRC mismatch")
+
+    def test_trailing_garbage_and_padding(self):
+        gz = gzip.compress(b"abc", mtime=0)
+        self.assertEqual(sq_gunzip(gz + b"\x00" * 100), (OK, b"abc", 1, True))
+        self.assertEqual(sq_gunzip(gz + b"junk"), (OK, b"abc", 1, True))
+
+    def test_every_kind_of_corruption_is_detected(self):
+        data = text_corpus(5000)
+        gz = bytearray(gzip.compress(data, mtime=0))
+        errs = lambda b: LIB.sq_strerror(sq_gunzip(bytes(b))[0]).decode()  # noqa: E731
+        bad = bytearray(gz); bad[-8] ^= 0xFF
+        self.assertEqual(errs(bad), "crc error")
+        bad = bytearray(gz); bad[-4] ^= 0x01
+        self.assertEqual(errs(bad), "length error")
+        bad = bytearray(gz); bad[0] = 0
+        self.assertEqual(errs(bad), "not in gzip format")
+        bad = bytearray(gz); bad[2] = 7
+        self.assertEqual(errs(bad), "unknown compression method")
+        bad = bytearray(gz); bad[3] |= 0x20
+        self.assertEqual(errs(bad), "reserved gzip header flags set")
+        self.assertNotEqual(sq_gunzip(bytes(gz[:-1]))[0], OK)
+        self.assertNotEqual(sq_gunzip(b"")[0], OK)
+        self.assertNotEqual(sq_gunzip(bytes(gz[:5]))[0], OK)
+        bad = bytearray(gz); bad[len(gz) // 2] ^= 0x10
+        self.assertNotEqual(sq_gunzip(bytes(bad))[0], OK, "a flipped payload bit must never decode silently")
+
+
+# ───────────────────────────── robustness & differential fuzzing ─────────────────────────────
+
+def seed_streams():
+    rnd = random.Random(7)
+    srcs = [b"", b"a", text_corpus(6000), rnd.randbytes(3000), bytes(5000), b"abcabc" * 700,
+            bytes(rnd.choice(b"AB") for _ in range(4000)), (rnd.randbytes(40) * 90)]
+    out = []
+    for d in srcs:
+        for strat in (zlib.Z_DEFAULT_STRATEGY, zlib.Z_FIXED, zlib.Z_HUFFMAN_ONLY, zlib.Z_RLE):
+            for level in (0, 1, 6, 9):
+                c = zlib.compressobj(level, zlib.DEFLATED, -15, 9, strat)
+                out.append(c.compress(d) + c.flush())
+        for level in (0, 3, 6, 9):
+            out.append(deflate(d, level)[0])
+    return out
+
+
+def mutate(rnd, s):
+    k = rnd.randrange(8)
+    b = bytearray(s)
+    if k == 0 and b:
+        for _ in range(rnd.randint(1, 3)):
+            b[rnd.randrange(len(b))] ^= 1 << rnd.randrange(8)
+    elif k == 1 and b:
+        b[rnd.randrange(len(b))] = rnd.randrange(256)
+    elif k == 2 and b:
+        del b[rnd.randrange(len(b))]
+    elif k == 3:
+        b.insert(rnd.randrange(len(b) + 1), rnd.randrange(256))
+    elif k == 4 and b:
+        b = b[:rnd.randrange(len(b))]
+    elif k == 5:
+        b = bytearray(rnd.randbytes(rnd.randint(1, 200)))
+    elif k == 6 and len(b) > 4:
+        a = rnd.randrange(len(b) - 2)
+        b[a:a + 2] = rnd.randbytes(2)
+    elif b:
+        b[rnd.randrange(min(len(b), 12))] ^= 1 << rnd.randrange(8)       # damage concentrated in block headers
+    return bytes(b)
