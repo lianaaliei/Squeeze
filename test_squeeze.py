@@ -107,3 +107,58 @@ def sample_inputs():
 
 
 # ───────────────────────────────── building blocks ─────────────────────────────────
+
+class TestCrc32(unittest.TestCase):
+    def test_matches_zlib_for_every_alignment_and_length(self):
+        rnd = random.Random(1)
+        for n in list(range(0, 80)) + [255, 256, 1000, 65536, 100003]:
+            data = rnd.randbytes(n)
+            for off in (0, 1, 3, 7):
+                if off <= n:
+                    self.assertEqual(LIB.sq_crc32(0, data[off:], n - off), zlib.crc32(data[off:]))
+
+    def test_running_checksum(self):
+        a, b = os.urandom(5000), os.urandom(7000)
+        self.assertEqual(LIB.sq_crc32(LIB.sq_crc32(0, a, len(a)), b, len(b)), zlib.crc32(a + b))
+
+
+def huffman_cost(freqs):
+    """Cost of an unrestricted optimal Huffman code (reference)."""
+    h = [f for f in freqs if f]
+    if len(h) < 2:
+        return sum(h)
+    heapq.heapify(h)
+    cost = 0
+    while len(h) > 1:
+        a, b = heapq.heappop(h), heapq.heappop(h)
+        cost += a + b
+        heapq.heappush(h, a + b)
+    return cost
+
+
+def code_lengths(freqs, limit):
+    arr = (ctypes.c_uint32 * len(freqs))(*freqs)
+    out = (ctypes.c_uint8 * len(freqs))()
+    LIB.sq_code_lengths(arr, len(freqs), limit, out)
+    return list(out)
+
+
+class TestHuffmanLengths(unittest.TestCase):
+    def check(self, freqs, limit):
+        lens = code_lengths(freqs, limit)
+        used = [i for i, f in enumerate(freqs) if f]
+        self.assertTrue(all((lens[i] > 0) == bool(freqs[i]) for i in range(len(freqs))), "exactly the used symbols get a code")
+        if len(used) >= 2:
+            self.assertLessEqual(max(lens), limit)
+            self.assertEqual(sum(2.0 ** -l for l in lens if l), 1.0, "Kraft sum must be exactly 1: a complete prefix code")
+        return lens
+
+    def test_random_distributions_are_complete_and_optimal_when_unconstrained(self):
+        rnd = random.Random(9)
+        for _ in range(400):
+            n = rnd.randint(2, 286)
+            f = [rnd.choice([0, 0, 1, rnd.randint(1, 50), rnd.randint(1, 100000)]) for _ in range(n)]
+            if sum(1 for x in f if x) < 2:
+                continue
+            lens = self.check(f, 32)
+            self.assertEqual(sum(a * b for a, b in zip(f, lens)), huffman_cost(f), "package-merge must equal Huffman when the limit does not bind")
