@@ -278,3 +278,54 @@ class TestDecompressorReadsZlib(unittest.TestCase):
                     comp = c.compress(data) + c.flush()
                     with self.subTest(input=name, level=level, strategy=strategy):
                         self.assertEqual(inflate(comp), (OK, data, len(comp)))
+
+    def test_streams_with_sync_and_full_flush_points(self):
+        data = text_corpus(60_000)
+        c = zlib.compressobj(6, zlib.DEFLATED, -15)
+        comp = b"".join([c.compress(data[:20000]), c.flush(zlib.Z_SYNC_FLUSH), c.compress(data[20000:40000]),
+                         c.flush(zlib.Z_FULL_FLUSH), c.compress(data[40000:]), c.flush()])
+        self.assertEqual(inflate(comp), (OK, data, len(comp)))
+
+    def test_reports_bytes_consumed_and_ignores_what_follows(self):
+        data = b"payload " * 500
+        comp = zlib.compress(data)[2:-4]
+        st, out, used = inflate(comp + b"TRAILING GARBAGE")
+        self.assertEqual((st, out, used), (OK, data, len(comp)))
+
+
+class TestGzipContainer(unittest.TestCase):
+    def test_roundtrip_both_directions_with_python_gzip(self):
+        for name, data in list(sample_inputs().items())[:14]:
+            self.assertEqual(gzip.decompress(sq_gzip(data, 6)), data, name)
+            st, out, members, trailing = sq_gunzip(gzip.compress(data, 6, mtime=0))
+            self.assertEqual((st, out, members, trailing), (OK, data, 1, False), name)
+
+    def test_header_fields(self):
+        gz = sq_gzip(b"data", 9, b"file.txt", 1700000000)
+        self.assertEqual(gz[:4], b"\x1f\x8b\x08\x08")
+        self.assertEqual(struct.unpack("<I", gz[4:8])[0], 1700000000)
+        self.assertEqual((gz[8], gz[9]), (2, 3))           # XFL=2 for level 9, OS=3 Unix
+        self.assertIn(b"file.txt\x00", gz)
+        self.assertEqual(sq_gzip(b"x", 1)[8], 4)
+
+    def test_multi_member_files(self):
+        parts = [b"first member\n", b"", b"third " * 1000]
+        blob = b"".join(gzip.compress(p, mtime=0) for p in parts)
+        self.assertEqual(sq_gunzip(blob), (OK, b"".join(parts), 3, False))
+        self.assertEqual(gzip.decompress(blob), b"".join(parts))
+
+    def test_optional_header_fields(self):
+        body = zlib.compress(b"hello", 6)[2:-4]
+        trailer = struct.pack("<II", zlib.crc32(b"hello"), 5)
+
+        def build(flg, extra=b"", name=b"", comment=b"", hcrc=False):
+            hdr = b"\x1f\x8b\x08" + bytes([flg]) + struct.pack("<I", 0) + b"\x00\x03"
+            if flg & 4:
+                hdr += struct.pack("<H", len(extra)) + extra
+            if flg & 8:
+                hdr += name + b"\x00"
+            if flg & 16:
+                hdr += comment + b"\x00"
+            if flg & 2:
+                hdr += struct.pack("<H", zlib.crc32(hdr) & 0xFFFF)
+            return hdr + body + trailer
