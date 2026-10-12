@@ -162,3 +162,62 @@ class TestHuffmanLengths(unittest.TestCase):
                 continue
             lens = self.check(f, 32)
             self.assertEqual(sum(a * b for a, b in zip(f, lens)), huffman_cost(f), "package-merge must equal Huffman when the limit does not bind")
+
+    def test_limit_binds_on_fibonacci_frequencies_and_stays_valid(self):
+        fib = [1, 1]
+        while len(fib) < 40:
+            fib.append(fib[-1] + fib[-2])
+        unrestricted = code_lengths(fib, 40)
+        self.assertGreater(max(unrestricted), 15, "this input needs deep trees without a limit")
+        for limit in (15, 12, 9, 7):
+            lens = self.check(fib, limit)
+            self.assertGreaterEqual(sum(a * b for a, b in zip(fib, lens)), huffman_cost(fib))
+        l15 = code_lengths(fib, 15)
+        self.assertLessEqual(max(l15), 15)
+
+    def test_degenerate_alphabets(self):
+        self.assertEqual(code_lengths([0, 0, 0], 15), [0, 0, 0])
+        self.assertEqual(code_lengths([0, 5, 0], 15), [0, 1, 0])
+        self.assertEqual(code_lengths([3, 0, 9], 15), [1, 0, 1])
+        self.assertEqual(sorted(code_lengths([1] * 8, 15)), [3] * 8)
+        self.assertEqual(sorted(code_lengths([1] * 19, 7)), [4] * 13 + [5] * 6)   # optimal for 19 equal weights (Kraft: 13/16 + 6/32 = 1)
+
+
+# ───────────────────────── our compressor, checked by the real zlib ─────────────────────────
+
+class TestCompressorOutputIsValidDeflate(unittest.TestCase):
+    def test_every_input_every_level_decodes_with_zlib_and_with_us(self):
+        for name, data in sample_inputs().items():
+            for level in range(10):
+                comp, _ = deflate(data, level)
+                with self.subTest(input=name, level=level):
+                    self.assertEqual(zlib.decompress(comp, -15), data, "real zlib must decode our stream")
+                    st, out, used = inflate(comp)
+                    self.assertEqual((st, out, used), (OK, data, len(comp)))
+
+    def test_deterministic(self):
+        data = text_corpus(100_000)
+        for level in (1, 6, 9):
+            self.assertEqual(deflate(data, level)[0], deflate(data, level)[0])
+
+    def test_block_type_choice(self):
+        rnd = random.Random(5)
+        _, st = deflate(rnd.randbytes(100_000), 6)
+        self.assertEqual((st["dynamic"], st["fixed"]), (0, 0), "incompressible data is stored")
+        self.assertGreaterEqual(st["stored"], 1)
+        _, st = deflate(b"hello", 6)
+        self.assertEqual((st["fixed"], st["stored"], st["dynamic"]), (1, 0, 0), "tiny inputs use the fixed code")
+        _, st = deflate(text_corpus(300_000), 6)
+        self.assertGreater(st["dynamic"], 0)
+        self.assertEqual(st["blocks"], st["stored"] + st["fixed"] + st["dynamic"])
+
+    def test_empty_input_matches_zlib_byte_for_byte(self):
+        self.assertEqual(deflate(b"", 6)[0], zlib.compress(b"", 6)[2:-4])
+        self.assertEqual(deflate(b"", 0)[0], zlib.compressobj(0, zlib.DEFLATED, -15).flush())
+
+    def test_level_zero_is_stored_blocks_of_65535(self):
+        data = os.urandom(200_000)
+        comp, st = deflate(data, 0)
+        self.assertEqual(st["stored"], 4)
+        self.assertEqual(len(comp), len(data) + 4 * 5)
+        self.assertEqual(zlib.decompress(comp, -15), data)
