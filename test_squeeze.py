@@ -493,3 +493,61 @@ class TestRobustness(unittest.TestCase):
         self.assertEqual(LIB.sq_strerror(st).decode(), "invalid distance too far back")
         self.assertIsNone(zlib_raw(w.bytes()))
         del fixed_far
+
+
+class BitWriter:
+    """Tiny independent bit packer used to hand-craft invalid streams."""
+    def __init__(self):
+        self.bits = []
+
+    def put(self, v, n):
+        self.bits += [(v >> i) & 1 for i in range(n)]
+
+    def huff_fixed_lit(self, sym):
+        if sym < 144: code, n = 0x30 + sym, 8
+        elif sym < 256: code, n = 0x190 + sym - 144, 9
+        elif sym < 280: code, n = sym - 256, 7
+        else: code, n = 0xC0 + sym - 280, 8
+        self.bits += [(code >> (n - 1 - i)) & 1 for i in range(n)]
+
+    def bytes(self):
+        b = self.bits + [0] * (-len(self.bits) % 8)
+        return bytes(sum(b[i + j] << j for j in range(8)) for i in range(0, len(b), 8))
+
+
+# ───────────────────────────────────── command line ─────────────────────────────────────
+
+def run(args, cwd, stdin=None):
+    return subprocess.run([BIN, *args], cwd=cwd, input=stdin, capture_output=True, timeout=120)
+
+
+class TestCli(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.d = self.tmp.name
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def path(self, name):
+        return os.path.join(self.d, name)
+
+    def write(self, name, data):
+        with open(self.path(name), "wb") as f:
+            f.write(data)
+
+    def read(self, name):
+        with open(self.path(name), "rb") as f:
+            return f.read()
+
+    def test_compress_file_is_readable_by_real_gzip_and_back(self):
+        data = text_corpus(300_000)
+        for level in ("-1", "-6", "-9"):
+            self.write("a.txt", data)
+            r = run([level, "a.txt"], self.d)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertFalse(os.path.exists(self.path("a.txt")), "the input is replaced, like gzip")
+            self.assertEqual(subprocess.run(["gzip", "-dc", self.path("a.txt.gz")], capture_output=True).stdout, data)
+            self.assertEqual(subprocess.run(["gzip", "-t", self.path("a.txt.gz")]).returncode, 0)
+            self.assertEqual(run(["-d", "a.txt.gz"], self.d).returncode, 0)
+            self.assertEqual(self.read("a.txt"), data)
