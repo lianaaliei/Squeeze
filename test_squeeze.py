@@ -443,3 +443,53 @@ class TestRobustness(unittest.TestCase):
                     self.assertNotEqual(st, OK, f"prefix {cut}/{len(comp)} must not be accepted")
                     self.assertIsNone(zlib_raw(comp[:cut]))
                     self.assertTrue(data.startswith(out), "whatever was produced before the error must be correct")
+
+    def test_decompression_bomb_is_capped(self):
+        bomb = zlib.compress(bytes(150_000_000), 9)[2:-4]
+        self.assertLess(len(bomb), 200_000)
+        st, out, _ = inflate(bomb, 1_000_000)
+        self.assertEqual(st, OUTPUT_LIMIT)
+        self.assertLessEqual(len(out), 1_000_000)
+        st, out, members, _ = sq_gunzip(b"\x1f\x8b\x08\x00" + bytes(6) + bomb + bytes(8), 5_000_000)
+        self.assertEqual(st, OUTPUT_LIMIT)
+
+    def test_pure_noise_never_crashes(self):
+        rnd = random.Random(99)
+        accepted = 0
+        for _ in range(5000):
+            st, out, used = inflate(rnd.randbytes(rnd.randint(0, 300)), 1 << 24)
+            accepted += st == OK
+        self.assertLess(accepted, 500)
+
+    def test_hand_made_invalid_streams(self):
+        # BTYPE 3, stored LEN/NLEN mismatch, distance before start, no end-of-block code, over-subscribed lengths
+        cases = {b"\x07": "invalid block type", b"\x01\x05\x00\xfb\xff": "invalid stored block lengths",
+                 b"\x01\x05\x00\xfa\xff\x01\x02\x03": "unexpected end of compressed data"}   # 2nd: valid header, only 3 of 5 bytes
+        for stream, msg in cases.items():
+            self.assertEqual(LIB.sq_strerror(inflate(stream)[0]).decode(), msg)
+        # A dynamic block whose literal/length code has no code for symbol 256 (end-of-block): zlib rejects it
+        # by name, and so must we, long before any data is looked at.
+        order = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
+        w = BitWriter()
+        w.put(1, 1); w.put(2, 2)            # final block, dynamic Huffman
+        w.put(0, 5); w.put(0, 5); w.put(15, 4)   # 257 lit/len codes, 1 distance code, all 19 code-length codes
+        for sym in order:
+            w.put(1 if sym in (1, 18) else 0, 3)  # code-length alphabet = {1, 18}: both length 1 (a complete code)
+        w.put(0, 1); w.put(0, 1)            # lit 0 and lit 1 get code length 1
+        w.put(1, 1); w.put(127, 7)          # 138 zeros  (symbols 2..139)
+        w.put(1, 1); w.put(106, 7)          # 117 zeros  (symbols 140..256)  -> symbol 256 has length 0
+        w.put(0, 1)                         # the one distance code, length 1
+        w.put(0, 1)                         # a literal, then the input just stops
+        no_eob = w.bytes()
+        self.assertEqual(LIB.sq_strerror(inflate(no_eob)[0]).decode(), "invalid code -- missing end-of-block")
+        self.assertIsNone(zlib_raw(no_eob), "the reference decoder rejects it too")
+        fixed_far = bytes([0x03]) + b""            # fixed block starting with "length 3 distance 1" before any output
+        w = BitWriter()
+        w.put(1, 1); w.put(1, 2)
+        w.huff_fixed_lit(257 - 0)                  # length symbol 257 (=3)
+        w.put(0, 5)                                # distance code 0 (=1)
+        w.huff_fixed_lit(256)
+        st, out, _ = inflate(w.bytes())
+        self.assertEqual(LIB.sq_strerror(st).decode(), "invalid distance too far back")
+        self.assertIsNone(zlib_raw(w.bytes()))
+        del fixed_far
