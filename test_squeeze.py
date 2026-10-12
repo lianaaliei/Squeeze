@@ -221,3 +221,60 @@ class TestCompressorOutputIsValidDeflate(unittest.TestCase):
         self.assertEqual(st["stored"], 4)
         self.assertEqual(len(comp), len(data) + 4 * 5)
         self.assertEqual(zlib.decompress(comp, -15), data)
+
+    def test_better_levels_never_hurt_much_and_long_runs_collapse(self):
+        data = text_corpus(400_000)
+        sizes = [len(deflate(data, lv)[0]) for lv in range(1, 10)]
+        self.assertLess(sizes[8], sizes[0])
+        self.assertLess(len(deflate(bytes(10_000_000), 6)[0]), 11_000)
+
+    def test_random_structured_inputs_roundtrip(self):
+        rnd = random.Random(2024)
+        for i in range(250):
+            parts = []
+            for _ in range(rnd.randint(1, 12)):
+                kind = rnd.randrange(5)
+                if kind == 0:
+                    parts.append(rnd.randbytes(rnd.randint(0, 3000)))
+                elif kind == 1:
+                    parts.append(bytes([rnd.randrange(256)]) * rnd.randint(1, 3000))
+                elif kind == 2 and parts:
+                    p = b"".join(parts)
+                    a = rnd.randrange(len(p)); parts.append(p[a:a + rnd.randint(1, 5000)])
+                elif kind == 3:
+                    alpha = bytes(rnd.sample(range(256), rnd.randint(2, 6)))
+                    parts.append(bytes(rnd.choice(alpha) for _ in range(rnd.randint(1, 4000))))
+                else:
+                    parts.append((rnd.randbytes(rnd.randint(2, 40))) * rnd.randint(2, 200))
+            data = b"".join(parts)
+            level = rnd.randint(0, 9)
+            comp, _ = deflate(data, level)
+            self.assertEqual(zlib.decompress(comp, -15), data, f"case {i} level {level}")
+
+
+OK = 0
+
+
+class TestCompressionRatioIsCompetitive(unittest.TestCase):
+    def test_close_to_zlib_on_real_text(self):
+        data = text_corpus(1_200_000)
+        report = []
+        for level, slack in ((1, 1.0), (3, 1.0), (6, 1.02), (9, 1.02)):
+            ours = len(deflate(data, level)[0])
+            ref = len(zlib.compress(data, level)) - 6
+            report.append(f"level {level}: ours {ours} vs zlib {ref} ({ours / ref:.4f}x)")
+            self.assertLessEqual(ours, ref * slack, report[-1])
+        print("\n  " + "\n  ".join(report), file=sys.stderr)
+
+
+# ───────────────────────── our decompressor, fed by the real zlib ─────────────────────────
+
+class TestDecompressorReadsZlib(unittest.TestCase):
+    def test_all_levels_strategies_and_memlevels(self):
+        for name, data in sample_inputs().items():
+            for level in (0, 1, 4, 6, 9):
+                for strategy in (zlib.Z_DEFAULT_STRATEGY, zlib.Z_FILTERED, zlib.Z_HUFFMAN_ONLY, zlib.Z_RLE, zlib.Z_FIXED):
+                    c = zlib.compressobj(level, zlib.DEFLATED, -15, random.Random(level).choice([1, 5, 9]), strategy)
+                    comp = c.compress(data) + c.flush()
+                    with self.subTest(input=name, level=level, strategy=strategy):
+                        self.assertEqual(inflate(comp), (OK, data, len(comp)))
