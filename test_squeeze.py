@@ -403,3 +403,43 @@ def mutate(rnd, s):
     elif b:
         b[rnd.randrange(min(len(b), 12))] ^= 1 << rnd.randrange(8)       # damage concentrated in block headers
     return bytes(b)
+
+
+class TestInflateDifferentialFuzz(unittest.TestCase):
+    def test_agrees_with_zlib_on_40000_damaged_streams(self):
+        rnd = random.Random(31337)
+        streams = seed_streams()
+        both_ok = both_bad = 0
+        problems = []
+        for i in range(40000):
+            data = mutate(rnd, rnd.choice(streams))
+            ref = zlib_raw(data)
+            st, out, used = inflate(data, 1 << 28)
+            if ref is None:
+                if st == OK:
+                    problems.append(("we accept, zlib rejects", i, data[:40].hex()))
+                else:
+                    both_bad += 1
+            elif st != OK:
+                problems.append(("zlib accepts, we reject: " + LIB.sq_strerror(st).decode(), i, data[:40].hex()))
+            elif (out, used) != ref:
+                problems.append(("different output/consumed", i, data[:40].hex()))
+            else:
+                both_ok += 1
+        self.assertEqual(problems[:3], [], f"{len(problems)} disagreements")
+        self.assertGreater(both_ok, 2000)
+        self.assertGreater(both_bad, 10000)
+        print(f"\n  40000 damaged streams: {both_ok} accepted identically, {both_bad} rejected by both, 0 disagreements", file=sys.stderr)
+
+
+class TestRobustness(unittest.TestCase):
+    def test_every_truncation_fails_cleanly(self):
+        rnd = random.Random(3)
+        for data in (text_corpus(3000), rnd.randbytes(2000), bytes(4000), b"xyz" * 300):
+            for level in (0, 1, 6):
+                comp = deflate(data, level)[0]
+                for cut in range(len(comp)):
+                    st, out, _ = inflate(comp[:cut])
+                    self.assertNotEqual(st, OK, f"prefix {cut}/{len(comp)} must not be accepted")
+                    self.assertIsNone(zlib_raw(comp[:cut]))
+                    self.assertTrue(data.startswith(out), "whatever was produced before the error must be correct")
