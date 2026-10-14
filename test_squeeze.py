@@ -551,3 +551,65 @@ class TestCli(unittest.TestCase):
             self.assertEqual(subprocess.run(["gzip", "-t", self.path("a.txt.gz")]).returncode, 0)
             self.assertEqual(run(["-d", "a.txt.gz"], self.d).returncode, 0)
             self.assertEqual(self.read("a.txt"), data)
+
+    def test_reads_files_made_by_real_gzip_including_its_flags(self):
+        data = text_corpus(200_000)
+        self.write("g.txt", data)
+        subprocess.run(["gzip", "-9", "-k", self.path("g.txt")], check=True)
+        r = run(["-dc", "g.txt.gz"], self.d)
+        self.assertEqual(r.stdout, data)
+        subprocess.run(["gzip", "-1", "-n", "-f", "-k", self.path("g.txt")], check=True)
+        self.assertEqual(run(["-dc", "g.txt.gz"], self.d).stdout, data)
+
+    def test_keep_force_stdout_and_overwrite_protection(self):
+        self.write("k.txt", b"keep me\n")
+        self.assertEqual(run(["-k", "k.txt"], self.d).returncode, 0)
+        self.assertTrue(os.path.exists(self.path("k.txt")) and os.path.exists(self.path("k.txt.gz")))
+        r = run(["-k", "k.txt"], self.d)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn(b"already exists", r.stderr)
+        self.assertEqual(run(["-kf", "k.txt"], self.d).returncode, 0)
+        r = run(["-c", "k.txt"], self.d)
+        self.assertEqual(gzip.decompress(r.stdout), b"keep me\n")
+        self.assertTrue(os.path.exists(self.path("k.txt")), "-c leaves the input alone")
+
+    def test_stdin_to_stdout_pipelines(self):
+        data = text_corpus(100_000)
+        comp = run([], self.d, stdin=data).stdout
+        self.assertEqual(gzip.decompress(comp), data)
+        self.assertEqual(run(["-d"], self.d, stdin=comp).stdout, data)
+        self.assertEqual(run(["-dc"], self.d, stdin=gzip.compress(data)).stdout, data)
+
+    def test_test_and_list_modes_match_gzip(self):
+        data = text_corpus(50_000)
+        self.write("t.txt", data)
+        subprocess.run(["gzip", "-k", self.path("t.txt")], check=True)
+        self.assertEqual(run(["-t", "t.txt.gz"], self.d).returncode, 0)
+        ours = run(["-l", "t.txt.gz"], self.d).stdout.decode().split("\n")[1].split()
+        theirs = subprocess.run(["gzip", "-l", self.path("t.txt.gz")], capture_output=True).stdout.decode().split("\n")[1].split()
+        self.assertEqual(ours[:3], theirs[:3], "compressed size, uncompressed size and ratio as printed by gzip -l")
+        self.assertEqual(os.path.basename(ours[3]), os.path.basename(theirs[3]))
+
+    def test_corrupt_input_fails_without_touching_anything(self):
+        gz = bytearray(gzip.compress(text_corpus(20_000)))
+        gz[len(gz) // 2] ^= 0xFF
+        self.write("bad.txt.gz", bytes(gz))
+        before = set(os.listdir(self.d))
+        r = run(["-d", "bad.txt.gz"], self.d)
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual(set(os.listdir(self.d)), before, "no output file, no leftover temp files, input kept")
+        self.assertEqual(run(["-t", "bad.txt.gz"], self.d).returncode, 1)
+
+    def test_error_cases_and_exit_codes(self):
+        self.write("plain.txt", b"x")
+        self.assertEqual(run(["-d", "plain.txt"], self.d).returncode, 2, "unknown suffix is a warning (2), as in gzip")
+        self.assertEqual(run(["nope.txt"], self.d).returncode, 1)
+        os.mkdir(self.path("dir"))
+        self.assertEqual(run(["dir"], self.d).returncode, 2)
+        self.write("z.gz", gzip.compress(b"x"))
+        self.assertEqual(run(["z.gz"], self.d).returncode, 2, "already has a .gz suffix")
+        self.assertEqual(run(["--bogus"], self.d).returncode, 1)
+        self.assertEqual(run(["--help"], self.d).returncode, 0)
+        r = run(["-d", "-f"], self.d, stdin=b"not gzip at all")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn(b"not in gzip format", r.stderr)
