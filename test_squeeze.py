@@ -613,3 +613,45 @@ class TestCli(unittest.TestCase):
         r = run(["-d", "-f"], self.d, stdin=b"not gzip at all")
         self.assertEqual(r.returncode, 1)
         self.assertIn(b"not in gzip format", r.stderr)
+
+    def test_trailing_garbage_is_a_warning_not_a_failure(self):
+        self.write("g.gz", gzip.compress(b"payload") + b"garbage")
+        r = run(["-dc", "g.gz"], self.d)
+        self.assertEqual((r.stdout, r.returncode), (b"payload", 2))
+
+    def test_name_and_mtime_roundtrip(self):
+        self.write("m.txt", b"time")
+        os.utime(self.path("m.txt"), (1_600_000_000, 1_600_000_000))
+        run(["m.txt"], self.d)
+        raw = self.read("m.txt.gz")
+        self.assertEqual(struct.unpack("<I", raw[4:8])[0], 1_600_000_000)
+        self.assertIn(b"m.txt\x00", raw)
+        run(["-d", "m.txt.gz"], self.d)
+        self.assertEqual(int(os.stat(self.path("m.txt")).st_mtime), 1_600_000_000)
+        run(["-n", "-k", "m.txt"], self.d)
+        raw = self.read("m.txt.gz")
+        self.assertEqual((raw[3], raw[4:8]), (0, b"\0\0\0\0"), "-n stores neither name nor time")
+
+    def test_multiple_files_and_stats_option(self):
+        for n in ("one", "two", "three"):
+            self.write(n, n.encode() * 1000)
+        r = run(["-k", "--stats", "one", "two", "three"], self.d)
+        self.assertEqual(r.returncode, 0)
+        self.assertEqual(r.stderr.count(b"blocks="), 3)
+        for n in ("one", "two", "three"):
+            self.assertEqual(gzip.decompress(self.read(n + ".gz")), n.encode() * 1000)
+
+    def test_binary_data_and_empty_file(self):
+        for name, data in (("empty", b""), ("bin", os.urandom(100_000)), ("zeros", bytes(2_000_000))):
+            self.write(name, data)
+            self.assertEqual(run(["-k", name], self.d).returncode, 0, name)
+            self.assertEqual(gzip.decompress(self.read(name + ".gz")), data, name)
+            os.remove(self.path(name))
+            self.assertEqual(run(["-d", name + ".gz"], self.d).returncode, 0, name)
+            self.assertEqual(self.read(name), data, name)
+
+
+if __name__ == "__main__":
+    if not os.path.exists(BIN):
+        sys.exit(f"{BIN} not found - run `make` first")
+    unittest.main(verbosity=1)
